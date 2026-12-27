@@ -16,4 +16,4 @@ ENV MAX_CONCURRENT=4
 
 EXPOSE 8000
 
-CMD ["python", "backend.py"]
+CMD ["python", "server.py"]
