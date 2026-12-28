@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import datetime
 from typing import Optional, Tuple
-
+import jwt  # PyJWT
 import requests as rq
 from curl_cffi import requests as curl_requests
 
@@ -297,17 +297,47 @@ class CheckCardRequest(BaseModel):
     )
 
 
+
+
+JWT_SECRET = os.getenv("JWT_SECRET", "")           # ⚠️ MISMO secreto que usa tu login
+JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+JWT_AUDIENCE = os.getenv("JWT_AUDIENCE", None)     # opcional
+JWT_ISSUER = os.getenv("JWT_ISSUER", None)         # opcional
+
+
 def _verify_auth(authorization: Optional[str], fingerprint: Optional[str]) -> None:
     if not REQUIRE_AUTH:
         return
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Falta Authorization Bearer")
     token = authorization.split(" ", 1)[1].strip()
-    if token != API_TOKEN:
-        raise HTTPException(status_code=401, detail="Token inválido")
+
+    if not JWT_SECRET:
+        # Sin secreto configurado: fallback a comparación estática (solo dev)
+        if token != API_TOKEN:
+            raise HTTPException(status_code=401, detail="Token inválido")
+    else:
+        try:
+            payload = jwt.decode(
+                token,
+                JWT_SECRET,
+                algorithms=[JWT_ALGORITHM],
+                audience=JWT_AUDIENCE,
+                issuer=JWT_ISSUER,
+                options={"verify_aud": bool(JWT_AUDIENCE), "verify_iss": bool(JWT_ISSUER)},
+            )
+        except jwt.ExpiredSignatureError:
+            raise HTTPException(status_code=401, detail="Token expirado")
+        except jwt.InvalidTokenError as e:
+            raise HTTPException(status_code=401, detail=f"Token inválido: {e}")
+
+        # Validación opcional: fingerprint embebido en el JWT
+        fp_in_token = payload.get("fingerprint") or payload.get("device_fingerprint")
+        if fp_in_token and fingerprint and fp_in_token != fingerprint:
+            raise HTTPException(status_code=401, detail="Fingerprint no coincide con el token")
+
     if not fingerprint:
         raise HTTPException(status_code=400, detail="Falta X-Device-Fingerprint")
-
 
 def _to_front_contract(original: dict, elapsed: float) -> dict:
     """
