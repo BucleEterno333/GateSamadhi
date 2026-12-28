@@ -278,10 +278,16 @@ app = FastAPI(title="Lattice Checker API", version="3.0.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "https://astralchk.com",
+        "https://www.astralchk.com",
+        # añade aquí cualquier otro dominio que use el gate
+    ],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Device-Fingerprint"],
+    expose_headers=["*"],
+    max_age=600,
 )
 
 _sem = threading.Semaphore(MAX_CONCURRENT)
