@@ -1,7 +1,7 @@
-# backend.py - API sincronizada con Nirvana.js (v4.1)
+# backend.py - API sincronizada con Nirvana.js (v4.2)
 # Charged FIJO 25 MXN. Fondos insuficientes → DEAD etiquetado.
 # - Descuenta créditos en DB: LIVE=3, DEAD=1, ERROR=0 (admins exentos)
-# - Reenvía LIVE al grupo de Telegram (TELEGRAM_BOT_TOKEN + LIVES_GROUP_ID/GROUP_CHAT_ID)
+# - Reenvía LIVE al grupo de Telegram SOLO si user_id está en LIVES_FOR_USERS
 # - Auth JWT: extrae id, username, role del payload
 # Endpoints: GET /api/health | POST /api/check-card
 
@@ -62,6 +62,22 @@ REQUIRE_AUTH = os.getenv("REQUIRE_AUTH", "1") == "1"
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 GROUP_CHAT_ID = os.getenv("GROUP_CHAT_ID", "")
 LIVES_GROUP_ID = os.getenv("LIVES_GROUP_ID", "")
+
+# Filtro: solo reenviar lives de estos user_id (coma-separados).
+#   - Vacío / no definido  → todos los usuarios
+#   - "none"               → ninguno
+#   - "6,12,45"            → solo esos user_id
+_lives_for_raw = os.getenv("LIVES_FOR_USERS", "").strip()
+if _lives_for_raw.lower() == "none":
+    LIVES_FOR_USERS = set()
+elif _lives_for_raw:
+    try:
+        LIVES_FOR_USERS = {int(x.strip()) for x in _lives_for_raw.split(",") if x.strip()}
+    except ValueError:
+        LIVES_FOR_USERS = set()
+        print(f"[warn] LIVES_FOR_USERS inválido: {_lives_for_raw!r}")
+else:
+    LIVES_FOR_USERS = None  # None = sin filtro (todos)
 
 # Créditos
 CREDIT_COST_LIVE = int(os.getenv("CREDIT_COST_LIVE", "3"))
@@ -377,12 +393,31 @@ def _get_username(user_id: int) -> Optional[str]:
         _db_release(conn)
 
 
+def _should_forward_lives(user_id: Optional[int]) -> bool:
+    """
+    Decide si el live de este user_id debe reenviarse al grupo.
+      - LIVES_FOR_USERS is None → sin filtro (todos)
+      - LIVES_FOR_USERS == set() → ninguno
+      - LIVES_FOR_USERS == {6,12,45} → solo esos
+    """
+    if LIVES_FOR_USERS is None:
+        return True
+    if user_id is None:
+        return False
+    return user_id in LIVES_FOR_USERS
+
+
 def _send_live_to_group(card: str, username: Optional[str], user_id: Optional[int]) -> bool:
-    """Reenvía un LIVE al grupo de Telegram configurado."""
+    """Reenvía un LIVE al grupo de Telegram configurado, respetando LIVES_FOR_USERS."""
     chat_id = LIVES_GROUP_ID or GROUP_CHAT_ID
     if not TELEGRAM_BOT_TOKEN or not chat_id:
         print("[telegram] sin token o chat_id, no se reenvía live")
         return False
+
+    if not _should_forward_lives(user_id):
+        print(f"[telegram] live de user_id={user_id} omitido (no está en LIVES_FOR_USERS)")
+        return False
+
     text = (
         "💚 *LIVE DETECTADO*\n"
         f"👤 Usuario: `{username or 'desconocido'}` (ID: `{user_id or '?'}`)\n"
@@ -408,7 +443,7 @@ def _send_live_to_group(card: str, username: Optional[str], user_id: Optional[in
 # FASTAPI
 # ============================================================================
 
-app = FastAPI(title="Nirvana Checker API", version="4.1.0")
+app = FastAPI(title="Nirvana Checker API", version="4.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -467,7 +502,6 @@ def _verify_auth(authorization: Optional[str], fingerprint: Optional[str]) -> di
     if not fingerprint:
         raise HTTPException(status_code=400, detail="Falta X-Device-Fingerprint")
 
-    # Extraer id (tu JWT usa "id")
     user_id = None
     for key in ("id", "user_id", "userId", "sub", "uid"):
         if key in payload:
@@ -517,10 +551,14 @@ async def health():
     return {
         "status": "ok",
         "service": "nirvana-checker",
-        "version": "4.1.0",
+        "version": "4.2.0",
         "charged_fixed_mxn": MONTO,
         "credit_costs": {"LIVE": CREDIT_COST_LIVE, "DEAD": CREDIT_COST_DEAD},
         "admin_exempt": ADMIN_EXEMPT,
+        "lives_for_users": (
+            "all" if LIVES_FOR_USERS is None
+            else sorted(LIVES_FOR_USERS)
+        ),
         "proxy_configured": bool(PROXY_URL),
         "telegram_lives_group": bool(LIVES_GROUP_ID or GROUP_CHAT_ID),
         "db_configured": _pg_pool is not None,
@@ -610,6 +648,10 @@ async def check_card(
             uname = username or (_get_username(user_id) if user_id else None)
             sent = _send_live_to_group(card_line, uname, user_id)
             front["live_notified"] = sent
+            front["live_forwarded_to"] = (
+                sorted(LIVES_FOR_USERS) if LIVES_FOR_USERS else "all"
+                if sent else None
+            )
     except Exception as e:
         print(f"[post] error créditos/telegram: {e}")
 
