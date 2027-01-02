@@ -568,6 +568,52 @@ async def health():
     }
 
 
+@app.post("/api/test-live")
+async def test_live(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    x_device_fingerprint: Optional[str] = Header(None, alias="X-Device-Fingerprint"),
+):
+    """
+    Endpoint SOLO para pruebas: simula un LIVE y ejecuta el reenvío al grupo
+    con la misma lógica que un LIVE real (incluye filtro LIVES_FOR_USERS).
+    Requiere JWT válido (para obtener user_id/username/role del token).
+    """
+    auth = {"id": None, "username": None, "role": None}
+    try:
+        auth = _verify_auth(authorization, x_device_fingerprint)
+    except HTTPException as e:
+        return JSONResponse(status_code=e.status_code,
+                            content={"success": False, "status": "ERROR", "message": e.detail})
+
+    user_id = auth.get("id")
+    username = auth.get("username")
+
+    # Tarjeta fake para el mensaje (no se verifica con Conekta)
+    fake_card = "4111111111111111|12|2030|123"
+
+    # Misma lógica que un LIVE real: filtro + envío
+    should_forward = _should_forward_lives(user_id)
+    sent = False
+    if should_forward:
+        sent = _send_live_to_group(fake_card, username, user_id)
+
+    return {
+        "success": True,
+        "test": True,
+        "user_id": user_id,
+        "username": username,
+        "role": auth.get("role"),
+        "should_forward": should_forward,
+        "live_notified": sent,
+        "lives_for_users": (
+            "all" if LIVES_FOR_USERS is None
+            else sorted(LIVES_FOR_USERS)
+        ),
+        "lives_group_id": LIVES_GROUP_ID or GROUP_CHAT_ID or None,
+        "telegram_token_configured": bool(TELEGRAM_BOT_TOKEN),
+    }
+
 @app.post("/api/check-card")
 async def check_card(
     body: CheckCardRequest,
